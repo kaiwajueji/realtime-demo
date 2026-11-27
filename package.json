@@ -1,0 +1,28 @@
+{
+  "name": "realtime-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "实时点击演示：用户点一下，管理端立刻看到",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test:ws": "node test-client.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "socket.io",
+    "realtime",
+    "demo"
+  ],
+  "dependencies": {
+    "express": "^5.3.0",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

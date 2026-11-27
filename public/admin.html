@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>管理端 · 实时监控</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 22px;
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #0a0f1c; color: #e8eefc;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+  h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #8fa3c8; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #ff5d5d; transition: .3s; }
+  .dot.on { background: #34d399; box-shadow: 0 0 10px #34d399; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card {
+    background: linear-gradient(160deg, #131c33, #0e1526); border: 1px solid #1e2a44;
+    border-radius: 14px; padding: 16px 18px;
+  }
+  .card span { font-size: 12px; color: #7e91b5; display: block; margin-bottom: 8px; }
+  .card b { font-size: 32px; font-variant-numeric: tabular-nums; letter-spacing: -1px; }
+  .card b.flash { animation: flash .45s ease; }
+  @keyframes flash { 0% { color: #7cffb2; text-shadow: 0 0 18px #7cffb2; } 100% { color: #e8eefc; text-shadow: none; } }
+
+  .grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 14px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+
+  .panel { background: #0e1526; border: 1px solid #1e2a44; border-radius: 14px; overflow: hidden; }
+  .panel-head { padding: 12px 16px; font-size: 13px; color: #8fa3c8; border-bottom: 1px solid #1a2540; display: flex; justify-content: space-between; }
+  .feed { max-height: 460px; overflow-y: auto; }
+  .row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+    border-bottom: 1px solid #131c30; font-size: 13px; animation: slide .3s ease;
+  }
+  @keyframes slide { from { opacity: 0; transform: translateY(-8px); background: #16233d; } to { opacity: 1; transform: none; } }
+  .row .no { color: #4f5f80; font-variant-numeric: tabular-nums; width: 46px; flex: none; }
+  .row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .ip { color: #6d80a5; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .row .time { color: #4f5f80; font-size: 12px; width: 62px; text-align: right; flex: none; }
+  .tag { font-size: 10px; padding: 2px 6px; border-radius: 5px; background: #1d2b47; color: #7fa4e8; flex: none; }
+  .tag.http { background: #3a2a17; color: #e8b96a; }
+  .empty { padding: 40px 16px; text-align: center; color: #4f5f80; font-size: 13px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; padding: 10px 16px; color: #7e91b5; font-weight: 500; font-size: 12px; border-bottom: 1px solid #1a2540; }
+  td { padding: 9px 16px; border-bottom: 1px solid #131c30; }
+  td.num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>📊 实时监控 · 管理端</h1>
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">连接中…</span></div>
+  </header>
+
+  <div class="cards">
+    <div class="card"><span>总点击次数</span><b id="total">0</b></div>
+    <div class="card"><span>当前在线</span><b id="online">0</b></div>
+    <div class="card"><span>运行时长</span><b id="uptime">0s</b></div>
+    <div class="card"><span>最后点击</span><b id="last" style="font-size:20px">—</b></div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-head"><span>点击事件流（最近 50 条）</span><span id="feedCount"></span></div>
+      <div class="feed" id="feed"><div class="empty">还没有人点击，等待中…</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><span>在线会话</span><span id="sessionCount"></span></div>
+      <table>
+        <thead><tr><th>昵称 / ID</th><th>IP</th><th class="num">点击</th></tr></thead>
+        <tbody id="sessions"><tr><td colspan="3" class="empty">暂无</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const socket = io();
+  const $ = (id) => document.getElementById(id);
+  let prevTotal = null;
+  let mountedAt = Date.now();
+
+  socket.on("connect", () => {
+    $("dot").classList.add("on");
+    $("statusText").textContent = "实时接收中";
+    socket.emit("join", { id: "admin", role: "admin", name: "管理端" });
+  });
+  socket.on("disconnect", () => {
+    $("dot").classList.remove("on");
+    $("statusText").textContent = "已断开";
+  });
+
+  socket.on("state", (s) => {
+    // 数字变化时闪一下绿色
+    if (prevTotal !== null && s.totalClicks !== prevTotal) {
+      const el = $("total");
+      el.classList.remove("flash");
+      void el.offsetWidth;
+      el.classList.add("flash");
+    }
+    prevTotal = s.totalClicks;
+
+    $("total").textContent = s.totalClicks;
+    $("online").textContent = s.online;
+    $("uptime").textContent = fmtDur(Date.now() - mountedAt);
+
+    const last = s.events[0];
+    $("last").textContent = last ? `${last.name} · ${fmtTime(last.at)}` : "—";
+
+    // 事件流
+    const feed = $("feed");
+    $("feedCount").textContent = s.events.length ? `${s.events.length} 条` : "";
+    if (!s.events.length) {
+      feed.innerHTML = '<div class="empty">还没有人点击，等待中…</div>';
+    } else {
+      feed.innerHTML = s.events.map((e) => `
+        <div class="row">
+          <span class="no">#${e.seq}</span>
+          <span class="name">${esc(e.name)}</span>
+          <span class="tag ${e.source === "http" ? "http" : ""}">${e.source}</span>
+          <span class="ip">${esc(e.ip)}</span>
+          <span class="time">${fmtTime(e.at)}</span>
+        </div>`).join("");
+    }
+
+    // 会话表
+    const tb = $("sessions");
+    $("sessionCount").textContent = s.sessions.length ? `${s.sessions.length} 个` : "";
+    if (!s.sessions.length) {
+      tb.innerHTML = '<tr><td colspan="3" class="empty">暂无</td></tr>';
+    } else {
+      tb.innerHTML = s.sessions.map((x) => `
+        <tr>
+          <td>${esc(x.name || x.id)}${x.role === "admin" ? ' <span class="tag">admin</span>' : ""}</td>
+          <td class="ip">${esc(x.ip)}</td>
+          <td class="num">${x.clicks}</td>
+        </tr>`).join("");
+    }
+  });
+
+  function fmtTime(ts) {
+    const d = new Date(ts);
+    return d.toTimeString().slice(0, 8);
+  }
+  function fmtDur(ms) {
+    const s = Math.floor(ms / 1000);
+    if (s < 60) return s + "s";
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + "m " + (s % 60) + "s";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+  function esc(str) {
+    return String(str).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+</script>
+</body>
+</html>
