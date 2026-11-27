@@ -80,25 +80,36 @@
     </div>
   </div>
 
-<script src="/socket.io/socket.io.js"></script>
 <script>
-  const socket = io();
   const $ = (id) => document.getElementById(id);
+  const WS_URL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+
   let prevTotal = null;
-  let mountedAt = Date.now();
+  const mountedAt = Date.now();
 
-  socket.on("connect", () => {
-    $("dot").classList.add("on");
-    $("statusText").textContent = "实时接收中";
-    socket.emit("join", { id: "admin", role: "admin", name: "管理端" });
-  });
-  socket.on("disconnect", () => {
-    $("dot").classList.remove("on");
-    $("statusText").textContent = "已断开";
-  });
+  function connect() {
+    const ws = new WebSocket(WS_URL);
 
-  socket.on("state", (s) => {
-    // 数字变化时闪一下绿色
+    ws.onopen = () => {
+      $("dot").classList.add("on");
+      $("statusText").textContent = "实时接收中";
+      ws.send(JSON.stringify({ type: "join", id: "admin", role: "admin", name: "管理端" }));
+    };
+
+    ws.onclose = () => {
+      $("dot").classList.remove("on");
+      $("statusText").textContent = "已断开，重连中…";
+      setTimeout(connect, 2000);
+    };
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "state") render(msg);
+    };
+  }
+
+  function render(s) {
     if (prevTotal !== null && s.totalClicks !== prevTotal) {
       const el = $("total");
       el.classList.remove("flash");
@@ -114,7 +125,6 @@
     const last = s.events[0];
     $("last").textContent = last ? `${last.name} · ${fmtTime(last.at)}` : "—";
 
-    // 事件流
     const feed = $("feed");
     $("feedCount").textContent = s.events.length ? `${s.events.length} 条` : "";
     if (!s.events.length) {
@@ -130,7 +140,6 @@
         </div>`).join("");
     }
 
-    // 会话表
     const tb = $("sessions");
     $("sessionCount").textContent = s.sessions.length ? `${s.sessions.length} 个` : "";
     if (!s.sessions.length) {
@@ -138,16 +147,15 @@
     } else {
       tb.innerHTML = s.sessions.map((x) => `
         <tr>
-          <td>${esc(x.name || x.id)}${x.role === "admin" ? ' <span class="tag">admin</span>' : ""}</td>
+          <td>${esc(x.name || x.id || x.sid)}${x.role === "admin" ? ' <span class="tag">admin</span>' : ""}</td>
           <td class="ip">${esc(x.ip)}</td>
           <td class="num">${x.clicks}</td>
         </tr>`).join("");
     }
-  });
+  }
 
   function fmtTime(ts) {
-    const d = new Date(ts);
-    return d.toTimeString().slice(0, 8);
+    return new Date(ts).toTimeString().slice(0, 8);
   }
   function fmtDur(ms) {
     const s = Math.floor(ms / 1000);
@@ -160,6 +168,8 @@
     return String(str).replace(/[&<>"']/g, (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
+
+  connect();
 </script>
 </body>
 </html>

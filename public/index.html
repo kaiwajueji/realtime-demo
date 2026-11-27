@@ -54,44 +54,59 @@
 
   <p class="hint">打开 <b>/admin</b> 页面可以看到别人点击时的实时变化</p>
 
-<script src="/socket.io/socket.io.js"></script>
 <script>
-  const socket = io();
   const $ = (id) => document.getElementById(id);
+  const WS_URL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
 
-  // 每个浏览器一个固定标识，存在 localStorage 里
   let myId = localStorage.getItem("demo-id");
   if (!myId) {
     myId = Math.random().toString(36).slice(2, 8);
     localStorage.setItem("demo-id", myId);
   }
 
-  let myClicks = 0;
+  let ws = null;
+  let wsSid = null;
 
-  socket.on("connect", () => {
-    $("dot").classList.add("on");
-    $("statusText").textContent = "已连接 · 实时在线";
-    socket.emit("join", { id: myId, role: "user", name: $("name").value.trim() });
-  });
+  function connect() {
+    ws = new WebSocket(WS_URL);
 
-  socket.on("disconnect", () => {
-    $("dot").classList.remove("on");
-    $("statusText").textContent = "已断开";
-  });
+    ws.onopen = () => {
+      $("dot").classList.add("on");
+      $("statusText").textContent = "已连接 · 实时在线";
+      send({ type: "join", id: myId, role: "user", name: $("name").value.trim() });
+    };
 
-  socket.on("state", (s) => {
-    $("total").textContent = s.totalClicks;
-    const me = s.sessions.find((x) => x.sid === socket.id);
-    if (me) { myClicks = me.clicks; $("mine").textContent = myClicks; }
-  });
+    ws.onclose = () => {
+      $("dot").classList.remove("on");
+      $("statusText").textContent = "已断开，重连中…";
+      setTimeout(connect, 2000);
+    };
+
+    ws.onerror = () => {
+      $("statusText").textContent = "连接出错";
+    };
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type !== "state") return;
+
+      $("total").textContent = msg.totalClicks;
+      const me = msg.sessions.find((x) => x.id === myId && x.role === "user");
+      if (me) { wsSid = me.sid; $("mine").textContent = me.clicks; }
+    };
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  }
 
   $("name").addEventListener("change", () => {
-    socket.emit("join", { id: myId, role: "user", name: $("name").value.trim() });
+    send({ type: "join", id: myId, role: "user", name: $("name").value.trim() });
   });
 
   $("btn").addEventListener("click", (e) => {
-    socket.emit("click", { name: $("name").value.trim() });
-    // 小动画
+    send({ type: "click", name: $("name").value.trim() });
     const pop = document.createElement("div");
     pop.className = "pop";
     pop.textContent = "+1";
@@ -101,6 +116,8 @@
     document.body.appendChild(pop);
     setTimeout(() => pop.remove(), 800);
   });
+
+  connect();
 </script>
 </body>
 </html>

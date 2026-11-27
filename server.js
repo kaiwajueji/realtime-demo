@@ -1,19 +1,23 @@
 /**
- * 实时点击演示 —— 最小可运行版本
+ * 实时点击演示 —— 原生 WebSocket 版本（本地 & Cloudflare 通用协议）
  *
- * 链路: 用户端点击 → WebSocket → 服务端记录 → 广播给管理端 → 管理端实时刷新
+ * 链路: 用户端点击 → WebSocket → 服务端记录 → 广播给所有页面 → 管理端实时刷新
+ *
+ * 协议（纯 JSON 文本帧）:
+ *   客户端 → 服务端: {type:"join", id, name, role} | {type:"click", name}
+ *   服务端 → 客户端: {type:"state", totalClicks, online, startedAt, events:[], sessions:[]}
  */
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const express = require("express");
-const { Server } = require("socket.io");
+const { WebSocketServer } = require("ws");
 
-// 云平台（Render/Railway/Fly 等）会通过环境变量注入端口，本地默认 4000
 const PORT = Number(process.env.PORT) || 4000;
+
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const wss = new WebSocketServer({ server, path: "/ws" });
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
@@ -24,13 +28,11 @@ app.get("/admin", (_req, res) => {
 });
 
 const startedAt = Date.now();
-
-/** 全部状态都存在内存里（重启即清零） */
 const state = {
   totalClicks: 0,
-  sessions: new Map(), // socket.id -> { id, name, role, clicks, ip, joinedAt }
-  events: [], // 最近 50 条点击事件
+  events: [], // 最近 50 条
 };
+const sessions = new Map(); // ws -> { id, name, role, clicks, ip, joinedAt }
 
 const normIp = (ip) =>
   String(ip || "")
@@ -40,11 +42,11 @@ const normIp = (ip) =>
 function snapshot() {
   return {
     totalClicks: state.totalClicks,
-    online: state.sessions.size,
+    online: sessions.size,
     startedAt,
     events: state.events.slice(0, 20),
-    sessions: [...state.sessions.entries()].map(([sid, s]) => ({
-      sid,
+    sessions: [...sessions.entries()].map(([ws, s]) => ({
+      sid: s.sid,
       id: s.id,
       name: s.name,
       role: s.role,
@@ -55,6 +57,13 @@ function snapshot() {
   };
 }
 
+function broadcast() {
+  const payload = JSON.stringify({ type: "state", ...snapshot() });
+  for (const ws of wss.clients) {
+    if (ws.readyState === ws.OPEN) ws.send(payload);
+  }
+}
+
 function recordClick({ name, ip, role, source }) {
   state.totalClicks += 1;
   state.events.unshift({
@@ -62,43 +71,54 @@ function recordClick({ name, ip, role, source }) {
     name: name || "匿名访客",
     ip: normIp(ip),
     role: role || "user",
-    source: source || "socket",
+    source: source || "ws",
     at: Date.now(),
   });
   if (state.events.length > 50) state.events.length = 50;
-  io.emit("state", snapshot()); // ← 关键：把最新状态推给所有在线页面
+  broadcast();
   return state.totalClicks;
 }
 
-io.on("connection", (socket) => {
-  const ip = normIp(socket.handshake.address);
-
-  socket.on("join", (info = {}) => {
-    state.sessions.set(socket.id, {
-      id: info.id || socket.id.slice(0, 6),
-      name: info.name || "",
-      role: info.role === "admin" ? "admin" : "user",
-      clicks: 0,
-      ip,
-      joinedAt: Date.now(),
-    });
-    io.emit("state", snapshot());
+wss.on("connection", (ws, req) => {
+  const ip = normIp(req.socket.remoteAddress);
+  sessions.set(ws, {
+    sid: Math.random().toString(36).slice(2, 9),
+    id: "",
+    name: "",
+    role: "user",
+    clicks: 0,
+    ip,
+    joinedAt: Date.now(),
   });
 
-  socket.on("click", (payload = {}) => {
-    const s = state.sessions.get(socket.id);
-    if (s) s.clicks += 1;
-    recordClick({
-      name: (s && s.name) || payload.name,
-      ip,
-      role: s ? s.role : "user",
-      source: "socket",
-    });
+  ws.on("message", (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    const s = sessions.get(ws);
+    if (!s) return;
+
+    if (msg.type === "join") {
+      s.id = msg.id || s.sid;
+      s.name = msg.name || "";
+      s.role = msg.role === "admin" ? "admin" : "user";
+      broadcast();
+    } else if (msg.type === "click") {
+      s.clicks += 1;
+      recordClick({ name: s.name || msg.name, ip, role: s.role, source: "ws" });
+    }
   });
 
-  socket.on("disconnect", () => {
-    state.sessions.delete(socket.id);
-    io.emit("state", snapshot());
+  ws.on("close", () => {
+    sessions.delete(ws);
+    broadcast();
+  });
+
+  ws.on("error", () => {
+    sessions.delete(ws);
   });
 });
 
@@ -122,13 +142,13 @@ server.listen(PORT, "0.0.0.0", () => {
     }
   }
   console.log("");
-  console.log("  ✅ 实时演示已启动");
+  console.log("  ✅ 实时演示已启动（原生 WebSocket）");
   console.log("");
-  console.log("  用户端（手机/电脑都能开）:");
+  console.log("  用户端:");
   console.log(`    本机   http://localhost:${PORT}/`);
   for (const ip of lan) console.log(`    局域网 http://${ip}:${PORT}/`);
   console.log("");
-  console.log("  管理端（你自己看）:");
+  console.log("  管理端:");
   console.log(`    本机   http://localhost:${PORT}/admin`);
   for (const ip of lan) console.log(`    局域网 http://${ip}:${PORT}/admin`);
   console.log("");

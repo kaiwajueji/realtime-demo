@@ -2,6 +2,13 @@
 
 用户点一下按钮，管理端页面**立刻**看到数字变化、来客 IP、点击时间。
 
+同一份前端代码，支持两种运行方式：
+
+| 方式 | 适用场景 | 常驻 | 费用 |
+|---|---|---|---|
+| **本地 Node** | 开发调试、局域网演示 | 否 | 0 |
+| **Cloudflare Workers** | 正式上线 | 是（不休眠） | 0（免费额度） |
+
 ## 本地运行
 
 ```bash
@@ -11,81 +18,85 @@ npm start
 
 - 用户端：http://localhost:4000/
 - 管理端：http://localhost:4000/admin
-- 手机访问：`http://<你电脑的局域网IP>:4000/`（需连同一 WiFi）
+- 手机访问：`http://<局域网IP>:4000/`（需连同一 WiFi）
 
-验证 WebSocket 链路：
+验证链路：
 
 ```bash
 npm run test:ws
 ```
 
-## 技术栈
+## 部署到 Cloudflare Workers（免费、无需信用卡）
 
-| 层 | 选择 |
-|---|---|
-| 服务器 | Node.js + Express |
-| 实时通信 | Socket.IO（WebSocket，自动降级长轮询） |
-| 前端 | 原生 HTML/CSS/JS，无构建步骤 |
-| 数据 | **内存**，重启即清零（演示用） |
+```bash
+# 1. 登录（浏览器里点 Allow）
+npx wrangler login
+
+# 2. 部署
+npm run deploy
+```
+
+部署成功后会输出你的网址：
+
+```
+https://realtime-demo.<你的子域>.workers.dev/
+https://realtime-demo.<你的子域>.workers.dev/admin
+```
+
+本地模拟线上环境（不用登录、不产生费用）：
+
+```bash
+npm run dev:worker     # http://127.0.0.1:8787
+```
+
+## 技术架构
+
+```
+用户端页面 ──WebSocket──┐
+                        ├─→ Durable Object（唯一实例，持有全部连接 + 状态）
+管理端页面 ──WebSocket──┘         │
+                                  └─→ Storage（持久化，休眠后不丢）
+```
+
+| 层 | 本地 | Cloudflare |
+|---|---|---|
+| HTTP 服务器 | Express | Worker fetch |
+| WebSocket | `ws` 库 | Durable Object `acceptWebSocket` |
+| 状态存储 | 进程内存 | Durable Object Storage（SQLite） |
+
+**为什么不能用 Socket.IO**：Workers 是无服务器环境，无法常驻 Node 进程，Socket.IO 依赖的 Engine.IO 长连接 + 服务端实例不成立。所以改用原生 WebSocket + Durable Objects——后者天然是「单个实例hold住所有连接」，正好是广播场景。
 
 ## 接口
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/state` | 查看当前完整状态（JSON） |
+| GET | `/api/state` | 当前完整状态（JSON） |
 | POST | `/api/click` | 模拟一次点击（命令行测试用） |
-| WS | `join` / `click` | 页面实际使用的实时事件 |
+| WS | `/ws` | 页面使用，JSON 文本帧 |
 
-## 部署到 Render（免费）
+WebSocket 协议：
 
-1. 把本项目推到 GitHub（见下方命令）
-2. 打开 https://render.com 用 GitHub 账号登录
-3. 点 **New +** → **Web Service** → 选择这个仓库
-4. 填写：
-   - **Runtime**: `Node`
-   - **Build Command**: `npm install`
-   - **Start Command**: `npm start`
-   - **Plan**: `Free`
-5. 点 **Create Web Service**，等 1~2 分钟
-6. 拿到网址 `https://xxx.onrender.com`，`/admin` 就是管理端
-
-> ⚠️ 免费套餐的实例**闲置 15 分钟后会休眠**，下次有人访问要等约 50 秒冷启动。
-> WebSocket 在休眠恢复后会自动重连，页面不用手动刷新。
-
-也可以直接用仓库里的 `render.yaml`：Render 支持 **Blueprint** 一键按文件创建。
-
-## 部署到 Railway
-
-1. https://railway.app 用 GitHub 登录
-2. **New Project** → **Deploy from GitHub repo** → 选仓库
-3. 自动识别 Node 项目，直接部署
-4. **Settings → Networking → Generate Domain** 生成公网域名
-
-## 推到 GitHub
-
-```bash
-cd D:\code\realtime-demo
-git init
-git add .
-git commit -m "feat: 实时点击演示"
-# 先在 GitHub 网页上新建一个空仓库，然后：
-git remote add origin https://github.com/<你的用户名>/realtime-demo.git
-git branch -M main
-git push -u origin main
+```
+客户端 → 服务端: {"type":"join","id":"abc","name":"张三","role":"user"}
+                 {"type":"click","name":"张三"}
+服务端 → 客户端: {"type":"state","totalClicks":5,"online":2,"events":[...],"sessions":[...]}
 ```
 
-## 临时公网地址（不注册账号）
+## 文件结构
 
-```bash
-npx cloudflared tunnel --url http://localhost:4000
+```
+realtime-demo/
+├── server.js          # 本地 Node 服务（Express + ws）
+├── worker/index.js    # Cloudflare Worker + Durable Object
+├── wrangler.toml      # Worker 配置
+├── public/
+│   ├── index.html     # 用户端
+│   └── admin.html     # 管理端
+└── test-client.js     # WebSocket 测试脚本
 ```
 
-会输出一个 `https://xxx.trycloudflare.com` 地址，全世界都能访问。
-**缺点**：你电脑关机就断，只适合临时演示。
+## 已知限制
 
-## 想改成「真数据」需要做什么
-
-1. 把内存状态换成 SQLite / PostgreSQL 持久化
-2. 加用户认证（JWT / Session）
-3. 加限流，防止被刷
-4. 免费平台的休眠问题 → 换付费套餐或换平台
+- 数据存在 Durable Object 里，重新部署不会丢；但演示用途没做「重置」接口
+- 免费额度：10 万请求/天、Durable Object 有独立的时长与存储配额
+- 没有鉴权，`/admin` 任何人都能打开（演示够用，正式项目要加密码）

@@ -5,3 +5,5 @@ node_modules/
 .DS_Store
 .vite-ssg-temp/
 dist/
+.wrangler/
+.wrangler-dry/
